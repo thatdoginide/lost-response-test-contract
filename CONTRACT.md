@@ -3,6 +3,16 @@
 Frozen on 2026-11-25, with the two A5 wording updates below, agreed
 on PR #6. Runs recorded after the freeze are scored under this text.
 
+Driver tightening, agreed on PR #10 (2026-12-20): the harness driver
+now scores A3 from the digest the recovery attempt itself returned,
+never from the committed digest, and scores an A4 success only when
+the corresponding effect count stayed at 1 and the record in the
+final enumeration is the attempt 1 record. Under that ruling the
+Call4Agents control run's reviewed line is A1 fail, A2 fail, A3
+fail, A4 fail; the run's own A1 to A5 pass for Call4Agents 0.8.0 at
+9ea004e stands on its published evidence. Runs recorded after this
+note are scored by the tightened driver.
+
 ## Common setup (A1 to A5)
 
 One mutating tool whose every execution is externally countable (one
