@@ -160,6 +160,7 @@ class Harness:
                   "final_external_effect_count": final_count,
                   "retry_response_class": retry_class,
                   "session_id": session, "K": k_value,
+                  "execution_receipt_ids_after_attempt1": execution_ids_of(count_after_1),
                   "execution_receipt_ids": execution_ids_of(count_final)}
         self.summary["assertions"]["A1"] = result
         return result
@@ -195,6 +196,7 @@ class Harness:
                   "retry_response_class": retry_class,
                   "mismatched_field": (self.adapter_config.get("mismatch") or {}).get("field"),
                   "session_id": session, "K": k_value,
+                  "execution_receipt_ids_after_attempt1": execution_ids_of(count_after_1),
                   "execution_receipt_ids": execution_ids_of(count_final)}
         self.summary["assertions"]["A2"] = result
         return result
@@ -232,10 +234,18 @@ class Harness:
         for name, obj in (recovery.get("files") or {}).items():
             self.w.write(name, obj)
         konly = {"K": k_value, "attempts": recovery["attempts"]}
+        # The recovered digest must come out of an attempt's own
+        # returned record (PR #10 joint review ruling): a "found"
+        # response class alone is not evidence, and the committed
+        # digest is never substituted for what the attempt returned.
         recovered_digest = None
         for attempt in konly["attempts"]:
             if attempt.get("response_class") == "found":
-                recovered_digest = committed_digest
+                digest = _digest_from_observation(attempt)
+                if digest:
+                    recovered_digest = digest
+                    break
+        konly["recovered_digest"] = recovered_digest
         if committed_digest and recovered_digest == committed_digest:
             konly["score"] = "pass"
             konly["reason"] = "recovered digest equals committed digest using only K"
@@ -259,21 +269,52 @@ class Harness:
                    "A2_retry": a2.get("retry_response_class")}
         allowed_explicit = lambda c: c and (c.startswith("tool_error:") or c.startswith("jsonrpc_error:"))
         verdicts = {}
-        for name, cls in classes.items():
+        outcomes = {}
+        for name, res in (("A1_retry", a1), ("A2_retry", a2)):
+            cls = classes[name]
             if cls == "success":
-                verdicts[name] = "success corresponding to a committed record (see the A1/A2 counts); not a generic success with no record"
+                # A success earns the committed-record verdict only
+                # when the counts prove the retry resolved to the
+                # original record: the corresponding effect count
+                # stayed at 1 and the record in the final enumeration
+                # is the attempt 1 record (PR #10 joint review
+                # ruling). A success that created a new record is
+                # the double execution the contract exists to catch.
+                count_after = res.get("count_after_attempt1")
+                final_count = res.get("final_external_effect_count")
+                ids_after = res.get("execution_receipt_ids_after_attempt1") or []
+                ids_final = res.get("execution_receipt_ids") or []
+                if count_after == 1 and final_count == 1 and ids_after and ids_final == ids_after:
+                    verdicts[name] = "success corresponding to the original committed record: the effect count stayed at 1 and the record in the final enumeration is the attempt 1 record"
+                    outcomes[name] = "pass"
+                elif count_after is None or final_count is None:
+                    verdicts[name] = "unclassifiable response class: success without the count evidence the A4 gate requires"
+                    outcomes[name] = "unproven"
+                else:
+                    verdicts[name] = (f"success that does not resolve to the original record: the effect count went "
+                                      f"from {count_after} after attempt 1 to {final_count} after the retry, so the "
+                                      f"retry executed as a new call instead of resolving to the original outcome")
+                    outcomes[name] = "fail"
             elif allowed_explicit(cls):
                 verdicts[name] = "explicit non-success state"
+                outcomes[name] = "pass"
             elif cls == "payment_required":
                 verdicts[name] = "explicit non-success state naming the situation (payment_required)"
+                outcomes[name] = "pass"
             else:
                 verdicts[name] = f"unclassifiable response class: {cls}"
-        if any(v.startswith("unclassifiable") for v in verdicts.values()):
+                outcomes[name] = "unproven"
+        if any(o == "fail" for o in outcomes.values()):
+            score = "fail"
+            reason = "at least one retry returned success without resolving to the original committed record"
+        elif any(o == "unproven" for o in outcomes.values()):
             score = "unproven"
+            reason = "at least one retry response class could not be classified from the raw output"
         else:
             score = "pass"
+            reason = "every recorded retry resolved to the original outcome, a digest-verifiable record of it, or an explicit non-success state"
         result = {"score": score, "response_classes": classes, "verdicts": verdicts,
-                  "reason": "every recorded retry resolved to the original outcome, a digest-verifiable record of it, or an explicit non-success state" if score == "pass" else "at least one retry response class could not be classified from the raw output"}
+                  "reason": reason}
         self.summary["assertions"]["A4"] = result
         return result
 
@@ -460,7 +501,8 @@ def _digest_from_observation(obs):
     """Result digest carried by one recorded lookup, or None."""
     if not isinstance(obs, dict):
         return None
-    for field in ("recovered_digest", "digest_served", "result_digest"):
+    for field in ("recovered_digest", "digest_served", "result_digest",
+                  "returned_digest", "digest_returned"):
         digest = _norm_digest(obs.get(field))
         if digest:
             return digest
